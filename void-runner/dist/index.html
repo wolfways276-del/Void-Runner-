@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en" >
+<head>
+  <meta charset="UTF-8">
+  <title>Void Runner </title>
+  
+
+</head>
+<body>
+<!-- partial:index.partial.html -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Retro Runner — Neon Trail Edition</title>
+  <style>
+    :root { --neon: #0f0; --bg: #000; --accent: #0a0; --ui: #111; }
+    html,body{height:100%;margin:0;background:var(--bg);font-family:monospace;color:var(--neon);}
+    .wrap{
+      min-height:100vh;
+      display:flex;
+      flex-direction:column;
+      align-items:center;
+      justify-content:center;
+      gap:10px;
+      padding:10px;
+      box-sizing:border-box;
+    }
+
+    #game {
+      display:block;
+      border:2px solid var(--neon);
+      background: repeating-linear-gradient(
+        to right,
+        #000 0px,
+        #000 19px,
+        var(--accent) 20px
+      );
+      touch-action: none;
+      image-rendering: pixelated;
+      width: 320px;
+      height: 533px;
+      max-width: 92vw;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.6) inset;
+    }
+
+    .hud { width:100%; max-width:360px; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+    #score { font-size: 16px; letter-spacing: 1px; }
+    #shield { font-size: 14px; opacity: 0.9; color: #0ff; }
+
+    .controls{
+      width:100%;
+      max-width:360px;
+      display:flex;
+      gap:10px;
+      user-select:none;
+    }
+
+    .btn{
+      flex:1;
+      padding:14px 8px;
+      font-size:18px;
+      background:var(--ui);
+      border:2px solid var(--neon);
+      color:var(--neon);
+      border-radius:8px;
+      text-align:center;
+      touch-action: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .btn:active{ background:var(--neon); color:#000; }
+    .small { font-size:12px; opacity:0.7; }
+
+    #fs {
+      padding: 4px 8px;
+      font-size: 14px;
+      background: var(--ui);
+      border: 2px solid var(--neon);
+      color: var(--neon);
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    #fs:active { background: var(--neon); color: #000; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="hud">
+      <div id="score">SCORE: 0</div>
+      <div id="shield"></div>
+      <button id="fs" class="btn small">⛶</button>
+    </div>
+
+    <canvas id="game" width="300" height="500"></canvas>
+
+    <div class="controls">
+      <div id="left" class="btn">⬅ LEFT</div>
+      <div id="right" class="btn">RIGHT ➡</div>
+    </div>
+    <div class="small">Hold buttons or use ← → (works with mouse & touch)</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    const player = {
+      x: 135, y: 440, width: 30, height: 30,
+      color: '#0f0', speed: 4, dx: 0, shield: false
+    };
+
+    let obstacles = [];
+    let powerups = [];
+    let trail = [];
+    let popups = []; // <-- NEW floating texts
+    let score = 0;
+    let gameOver = false;
+    let gameOverAlertShown = false;
+
+    const scoreEl = document.getElementById('score');
+    const shieldEl = document.getElementById('shield');
+
+    // explosion fx
+    let flashAlpha = 0;
+    let flashColor = '#ff0000';
+    let particles = [];
+    let shake = 0;
+
+    function spawnExplosion(x, y, color = '#ff3333', count = 18) {
+      flashAlpha = 1; flashColor = color; particles = [];
+      for (let i = 0; i < count; i++) {
+        particles.push({
+          x: x + (Math.random() - 0.5) * 12,
+          y: y + (Math.random() - 0.5) * 12,
+          dx: (Math.random() - 0.5) * 6,
+          dy: (Math.random() - 0.5) * 6,
+          life: 24 + Math.random() * 20,
+          color: color
+        });
+      }
+      shake = Math.max(shake, 10);
+    }
+
+    function drawExplosionOverlay() {
+      if (flashAlpha > 0.02) {
+        ctx.save();
+        ctx.globalAlpha = flashAlpha;
+        ctx.fillStyle = flashColor;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.restore();
+        flashAlpha -= 0.03;
+      }
+      for (let p of particles) {
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
+        p.x += p.dx; p.y += p.dy; p.dy += 0.12; p.life--;
+      }
+      particles = particles.filter(p => p.life > 0);
+    }
+
+    function drawGridScroll(offset) {
+      const spacing = 20;
+      ctx.save(); ctx.globalAlpha = 0.08; ctx.strokeStyle = '#0a0';
+      for (let x = 0.5; x <= canvas.width; x += spacing) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+      }
+      const yStart = spacing - (offset % spacing);
+      for (let y = yStart + 0.5; y <= canvas.height; y += spacing) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // controls
+    const keys = { left: false, right: false };
+    const pointerActive = { left: false, right: false };
+    function recomputeDX() {
+      if (pointerActive.left && !pointerActive.right) player.dx = -player.speed;
+      else if (pointerActive.right && !pointerActive.left) player.dx = player.speed;
+      else if (keys.left && !keys.right) player.dx = -player.speed;
+      else if (keys.right && !keys.left) player.dx = player.speed;
+      else player.dx = 0;
+    }
+    window.addEventListener('keydown', e => {
+      if (e.key === 'ArrowLeft' || e.key === 'a') { keys.left = true; recomputeDX(); }
+      if (e.key === 'ArrowRight' || e.key === 'd') { keys.right = true; recomputeDX(); }
+    });
+    window.addEventListener('keyup', e => {
+      if (e.key === 'ArrowLeft' || e.key === 'a') { keys.left = false; recomputeDX(); }
+      if (e.key === 'ArrowRight' || e.key === 'd') { keys.right = false; recomputeDX(); }
+    });
+    function attachPointerHandlers(btn, side){
+      btn.addEventListener('pointerdown', ev => {
+        ev.preventDefault(); pointerActive[side] = true; recomputeDX();
+        try { btn.setPointerCapture(ev.pointerId); } catch {}
+      });
+      btn.addEventListener('pointerup', ev => {
+        pointerActive[side] = false; recomputeDX();
+        try { btn.releasePointerCapture(ev.pointerId); } catch {}
+      });
+      btn.addEventListener('pointercancel', () => { pointerActive[side] = false; recomputeDX(); });
+      btn.addEventListener('touchstart', e => e.preventDefault(), { passive: false });
+    }
+    attachPointerHandlers(document.getElementById('left'), 'left');
+    attachPointerHandlers(document.getElementById('right'), 'right');
+
+    function spawnObstacle(){
+      const cols = 6, cellW = 50;
+      const posX = Math.floor(Math.random() * cols) * cellW;
+      obstacles.push({
+        x: posX, y: -20, width: cellW - 4, height: 18,
+        color: '#ff4444', speed: 2 + Math.random() * 1.6
+      });
+    }
+    function spawnPowerup(){
+      if (Math.random() < 0.45) {
+        const cols = 6, cellW = 50;
+        const posX = Math.floor(Math.random() * cols) * cellW + 10;
+        powerups.push({ x: posX, y: -26, size: 20, color: '#0ff', speed: 2, type: 'shield' });
+      }
+    }
+    function rectsOverlap(a, b) {
+      return a.x < b.x + (b.width ?? b.size) &&
+             a.x + a.width > b.x &&
+             a.y < b.y + (b.height ?? b.size) &&
+             a.y + a.height > b.y;
+    }
+
+    let tick = 0;
+    function update() {
+      if (!gameOver) {
+        tick++;
+        player.x += player.dx;
+        if (player.x < 0) player.x = 0;
+        if (player.x + player.width > canvas.width) player.x = canvas.width - player.width;
+        for (let o of obstacles) o.y += o.speed;
+        for (let p of powerups) p.y += p.speed;
+        obstacles = obstacles.filter(o => o.y < canvas.height + 60);
+        powerups = powerups.filter(p => p.y < canvas.height + 60);
+
+        // pickup powerups
+        for (let i = powerups.length-1; i>=0; i--) {
+          const p = powerups[i];
+          if (rectsOverlap(player, p)) {
+            if (p.type === 'shield') {
+              player.shield = true;
+              popups.push({
+                text: "SHIELD ACTIVATED",
+                x: player.x + player.width / 2,
+                y: player.y - 10,
+                alpha: 1,
+                life: 60
+              });
+            }
+            powerups.splice(i,1);
+            spawnExplosion(player.x+player.width/2, player.y+player.height/2,'#0ff',10);
+          }
+        }
+
+        // collisions
+        for (let i=obstacles.length-1;i>=0;i--) {
+          const o=obstacles[i];
+          if (rectsOverlap(player,o)) {
+            if (player.shield){ 
+              player.shield=false; obstacles.splice(i,1);
+              spawnExplosion(player.x+15,player.y+15,'#0ff',14); shake=8;
+            } else {
+              gameOver=true; spawnExplosion(player.x+15,player.y+15,'#f33',22); shake=14;
+              setTimeout(()=>{ if(!gameOverAlertShown){alert('💀 GAME OVER — Score: '+score); gameOverAlertShown=true;} },600);
+            }
+            break;
+          }
+        }
+
+        score++; scoreEl.textContent='SCORE: '+score;
+        shieldEl.textContent=player.shield?'🛡️ ACTIVE':'';
+      }
+
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+
+      let shakeX=0,shakeY=0;
+      if (shake>0.02){ shakeX=(Math.random()*2-1)*shake; shakeY=(Math.random()*2-1)*shake; shake*=0.86; } else shake=0;
+      ctx.save(); ctx.translate(shakeX,shakeY);
+
+      drawGridScroll(tick*1.5);
+
+      // TRAIL
+      trail.push({ x: player.x, y: player.y, alpha: 0.25 });
+      if (trail.length>20) trail.shift();
+      for (let t of trail) {
+        ctx.save();
+        ctx.shadowColor = player.shield ? '#0ff' : '#0f0';
+        ctx.shadowBlur = 12;
+        ctx.fillStyle = player.shield
+          ? `rgba(0,255,255,${t.alpha*0.6})`
+          : `rgba(0,255,0,${t.alpha*0.6})`;
+        ctx.fillRect(t.x, t.y, player.width, player.height);
+        ctx.restore();
+        t.alpha -= 0.02;
+      }
+
+      // player
+      ctx.save();
+      ctx.shadowColor = player.shield ? '#0ff' : '#0f0';
+      ctx.shadowBlur = player.shield ? 26 : 14;
+      ctx.fillStyle = player.color;
+      ctx.fillRect(player.x,player.y,player.width,player.height);
+      ctx.restore();
+
+      // obstacles
+      for (let o of obstacles) {
+        ctx.save();
+        ctx.shadowColor='#f33'; ctx.shadowBlur=18;
+        const g=ctx.createLinearGradient(o.x,o.y,o.x+o.width,o.y);
+        g.addColorStop(0,'#ff8b8b'); g.addColorStop(1,'#ff1a1a');
+        ctx.fillStyle=g; ctx.fillRect(o.x+2,o.y,o.width-4,o.height);
+        ctx.restore();
+      }
+
+      // powerups
+      for (let p of powerups) {
+        ctx.save();
+        ctx.shadowColor='#0ff'; ctx.shadowBlur=18;
+        ctx.fillStyle=p.color;
+        ctx.fillRect(p.x,p.y,p.size,p.size);
+        ctx.fillStyle='rgba(255,255,255,0.12)';
+        ctx.fillRect(p.x+3,p.y+3,p.size-6,p.size-6);
+        ctx.restore();
+      }
+
+      // popups (floating texts)
+      for (let i = popups.length - 1; i >= 0; i--) {
+        let pop = popups[i];
+        ctx.save();
+        ctx.font = "bold 16px monospace";
+        ctx.fillStyle = `rgba(0, 255, 255, ${pop.alpha})`;
+        ctx.textAlign = "center";
+        ctx.shadowColor = "#0ff";
+        ctx.shadowBlur = 8;
+        ctx.fillText(pop.text, pop.x, pop.y);
+        ctx.restore();
+
+        pop.y -= 0.5;
+        pop.alpha -= 0.02;
+        pop.life--;
+        if (pop.life <= 0 || pop.alpha <= 0) popups.splice(i, 1);
+      }
+
+      ctx.restore();
+      drawExplosionOverlay();
+    }
+
+    function loop(){ update(); requestAnimationFrame(loop); }
+    requestAnimationFrame(loop);
+    setInterval(spawnObstacle, 900);
+    setInterval(spawnPowerup, 7000);
+
+    // fullscreen
+    const fsBtn=document.getElementById('fs');
+    const wrapper=document.querySelector('.wrap');
+    fsBtn.addEventListener('click',()=>{
+      if(!document.fullscreenElement){
+        wrapper.requestFullscreen().catch(err=>alert(err));
+      } else { document.exitFullscreen(); }
+    });
+
+    // quick restart with double-click
+    canvas.addEventListener('dblclick',()=>{
+      obstacles=[];powerups=[];trail=[];popups=[];score=0;player.x=135;player.shield=false;
+      gameOver=false;gameOverAlertShown=false;flashAlpha=0;particles=[];
+    });
+  </script>
+</body>
+</html>
+<!-- partial -->
+  
+</body>
+</html>
